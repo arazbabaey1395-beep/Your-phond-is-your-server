@@ -1,0 +1,402 @@
+name: Build Your Phone Your Server
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
+
+      - name: Install Android packages
+        run: |
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Generate Android project
+        run: |
+          mkdir -p app/src/main/java/com/araz/yourphoneserver
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = "YourPhoneYourServer"
+          include(":app")
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+
+          android {
+              namespace 'com.araz.yourphoneserver'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.araz.yourphoneserver'
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.WAKE_LOCK"/>
+
+              <application
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
+                  android:label="Your Phone Your Server"
+                  android:usesCleartextTraffic="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".ServerService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="User initiated personal web server"/>
+                  </service>
+
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/araz/yourphoneserver/MainActivity.kt <<'EOF'
+          package com.araz.yourphoneserver
+
+          import android.app.Activity
+          import android.os.Bundle
+          import android.os.Build
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.Manifest
+          import android.view.Gravity
+          import android.widget.*
+
+          class MainActivity : Activity() {
+
+              private lateinit var status: TextView
+              private lateinit var port: EditText
+              private lateinit var token: EditText
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                      != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(
+                          arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1
+                      )
+                  }
+
+                  val layout = LinearLayout(this)
+                  layout.orientation = LinearLayout.VERTICAL
+                  layout.gravity = Gravity.CENTER
+                  layout.setPadding(25, 25, 25, 25)
+
+                  val title = TextView(this)
+                  title.text = "YOUR PHONE YOUR SERVER"
+                  title.textSize = 24f
+                  title.gravity = Gravity.CENTER
+
+                  port = EditText(this)
+                  port.hint = "Port"
+                  port.setText("8080")
+                  port.inputType = 2
+
+                  token = EditText(this)
+                  token.hint = "Access Token"
+                  token.setText("ChangeThisToken123")
+
+                  val start = Button(this)
+                  start.text = "START SERVER"
+
+                  val stop = Button(this)
+                  stop.text = "STOP SERVER"
+
+                  status = TextView(this)
+                  status.text = "Server stopped"
+                  status.textSize = 17f
+
+                  layout.addView(title)
+                  layout.addView(port)
+                  layout.addView(token)
+                  layout.addView(start)
+                  layout.addView(stop)
+                  layout.addView(status)
+
+                  setContentView(layout)
+
+                  start.setOnClickListener {
+                      val p = port.text.toString().toIntOrNull()
+                      val t = token.text.toString()
+
+                      if (p == null || p !in 1024..65535 || t.length < 12) {
+                          status.text = "Invalid port or token"
+                          return@setOnClickListener
+                      }
+
+                      val intent = Intent(this, ServerService::class.java)
+                      intent.putExtra("port", p)
+                      intent.putExtra("token", t)
+
+                      if (Build.VERSION.SDK_INT >= 26) {
+                          startForegroundService(intent)
+                      } else {
+                          startService(intent)
+                      }
+
+                      status.text = "Server starting..."
+                  }
+
+                  stop.setOnClickListener {
+                      stopService(Intent(this, ServerService::class.java))
+                      status.text = "Server stopped"
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/araz/yourphoneserver/ServerService.kt <<'EOF'
+          package com.araz.yourphoneserver
+
+          import android.app.*
+          import android.content.Intent
+          import android.os.*
+          import java.net.*
+          import java.io.*
+
+          class ServerService : Service() {
+
+              private var running = false
+              private var serverSocket: ServerSocket? = null
+              private var wakeLock: PowerManager.WakeLock? = null
+              private var port = 8080
+              private var token = ""
+
+              override fun onCreate() {
+                  super.onCreate()
+
+                  val channel = NotificationChannel(
+                      "server",
+                      "Server status",
+                      NotificationManager.IMPORTANCE_LOW
+                  )
+
+                  getSystemService(NotificationManager::class.java)
+                      .createNotificationChannel(channel)
+              }
+
+              override fun onStartCommand(
+                  intent: Intent?,
+                  flags: Int,
+                  startId: Int
+              ): Int {
+
+                  port = intent?.getIntExtra("port", 8080) ?: 8080
+                  token = intent?.getStringExtra("token") ?: ""
+
+                  val notification = Notification.Builder(this, "server")
+                      .setContentTitle("Your Phone Your Server")
+                      .setContentText("Running on port $port")
+                      .setSmallIcon(android.R.drawable.ic_menu_view)
+                      .setOngoing(true)
+                      .build()
+
+                  startForeground(1, notification)
+
+                  if (!running) startServer()
+
+                  return START_STICKY
+              }
+
+              private fun startServer() {
+                  running = true
+
+                  val pm = getSystemService(POWER_SERVICE) as PowerManager
+                  wakeLock = pm.newWakeLock(
+                      PowerManager.PARTIAL_WAKE_LOCK,
+                      "YourPhoneYourServer:Server"
+                  )
+                  wakeLock?.acquire()
+
+                  Thread {
+                      try {
+                          serverSocket = ServerSocket()
+                          serverSocket!!.reuseAddress = true
+                          serverSocket!!.bind(
+                              InetSocketAddress("0.0.0.0", port)
+                          )
+
+                          while (running) {
+                              val client = serverSocket!!.accept()
+                              Thread {
+                                  handleClient(client)
+                              }.start()
+                          }
+
+                      } catch (e: Exception) {
+                          running = false
+                      }
+                  }.start()
+              }
+
+              private fun handleClient(client: Socket) {
+                  try {
+                      client.soTimeout = 10000
+
+                      val reader = BufferedReader(
+                          InputStreamReader(client.getInputStream())
+                      )
+
+                      val output = client.getOutputStream()
+                      val request = reader.readLine() ?: ""
+
+                      var auth = ""
+
+                      while (true) {
+                          val line = reader.readLine() ?: break
+                          if (line.isEmpty()) break
+
+                          if (line.startsWith("Authorization:", true)) {
+                              auth = line.substringAfter(":").trim()
+                          }
+                      }
+
+                      val body: String
+                      val code: String
+
+                      if (auth != "Bearer $token") {
+                          code = "401 Unauthorized"
+                          body = "Unauthorized"
+                      } else {
+                          code = "200 OK"
+                          body = """
+                              <html>
+                              <head>
+                              <title>Your Phone Your Server</title>
+                              </head>
+                              <body>
+                              <h1>Your Phone Your Server</h1>
+                              <p>Your phone is running as a server.</p>
+                              <p>Request: $request</p>
+                              </body>
+                              </html>
+                          """.trimIndent()
+                      }
+
+                      val bytes = body.toByteArray(Charsets.UTF_8)
+
+                      val headers =
+                          "HTTP/1.1 $code\r\n" +
+                          "Content-Type: text/html; charset=UTF-8\r\n" +
+                          "Content-Length: ${bytes.size}\r\n" +
+                          "Connection: close\r\n\r\n"
+
+                      output.write(headers.toByteArray())
+                      output.write(bytes)
+                      output.flush()
+
+                  } catch (_: Exception) {
+                  } finally {
+                      try {
+                          client.close()
+                      } catch (_: Exception) {}
+                  }
+              }
+
+              override fun onDestroy() {
+                  running = false
+
+                  try {
+                      serverSocket?.close()
+                  } catch (_: Exception) {}
+
+                  try {
+                      wakeLock?.release()
+                  } catch (_: Exception) {}
+
+                  super.onDestroy()
+              }
+
+              override fun onBind(intent: Intent?) = null
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          gradle wrapper --gradle-version 8.9
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Your-Phone-Your-Server-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
